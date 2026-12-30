@@ -201,7 +201,7 @@ jobs:
                       }
                       errors = 0;
                       tap(share);
-                      next(1, 3000);
+                      next(1, 1800);
                   } else if (phase == 1) {
                       AccessibilityNodeInfo remove = find(root, false);
                       if (remove != null) {
@@ -215,14 +215,14 @@ jobs:
                               return;
                           }
                       }
-                      next(2, 2500);
+                      next(2, 1200);
                   } else {
                       if (removed >= LIMIT) {
                           stop("Limite da rodada atingido");
                           return;
                       }
                       swipeUp();
-                      next(0, 4000 + random.nextInt(3000));
+                      next(0, 1500 + random.nextInt(1000));
                   }
               }
 
