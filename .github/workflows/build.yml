@@ -1,0 +1,295 @@
+name: Gerar APK
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Criar o projeto
+        run: |
+          mkdir -p app/src/main/java/com/limpador/app app/src/main/res/xml app/src/main/res/values
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+
+          cat > build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' apply false }
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' }
+          android {
+              namespace 'com.limpador.app'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.limpador.app'
+                  minSdk 26
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <application android:label="Limpar Republicados">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+                  <service android:name=".CleanerService" android:exported="false"
+                      android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+                      <intent-filter>
+                          <action android:name="android.accessibilityservice.AccessibilityService"/>
+                      </intent-filter>
+                      <meta-data android:name="android.accessibilityservice"
+                          android:resource="@xml/service"/>
+                  </service>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/res/values/strings.xml <<'EOF'
+          <resources>
+              <string name="desc">Remove os seus republicados do TikTok, um por um.</string>
+          </resources>
+          EOF
+
+          cat > app/src/main/res/xml/service.xml <<'EOF'
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityEventTypes="typeWindowStateChanged"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:accessibilityFlags="flagIncludeNotImportantViews"
+              android:canRetrieveWindowContent="true"
+              android:canPerformGestures="true"
+              android:description="@string/desc"/>
+          EOF
+
+          cat > app/src/main/java/com/limpador/app/MainActivity.java <<'EOF'
+          package com.limpador.app;
+
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.os.Bundle;
+          import android.provider.Settings;
+          import android.widget.Button;
+          import android.widget.LinearLayout;
+          import android.widget.TextView;
+
+          public class MainActivity extends Activity {
+              @Override
+              protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  LinearLayout box = new LinearLayout(this);
+                  box.setOrientation(LinearLayout.VERTICAL);
+                  box.setPadding(48, 96, 48, 48);
+                  TextView t = new TextView(this);
+                  t.setTextSize(18);
+                  t.setText("1. Toque no botão abaixo e ative 'Limpar Republicados'.\n\n"
+                      + "2. Abra o TikTok, vá em Perfil, aba de republicados, e abra o primeiro vídeo.\n\n"
+                      + "3. Toque em INICIAR no botão flutuante. Toque em PARAR quando quiser.\n\n"
+                      + "Atenção: o TikTok restringe automação e pode limitar a sua conta.");
+                  Button btn = new Button(this);
+                  btn.setText("Abrir Acessibilidade");
+                  btn.setOnClickListener(v ->
+                      startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
+                  box.addView(t);
+                  box.addView(btn);
+                  setContentView(box);
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/limpador/app/CleanerService.java <<'EOF'
+          package com.limpador.app;
+
+          import android.accessibilityservice.AccessibilityService;
+          import android.accessibilityservice.GestureDescription;
+          import android.graphics.Path;
+          import android.graphics.PixelFormat;
+          import android.graphics.Rect;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.util.DisplayMetrics;
+          import android.view.Gravity;
+          import android.view.WindowManager;
+          import android.view.accessibility.AccessibilityEvent;
+          import android.view.accessibility.AccessibilityNodeInfo;
+          import android.widget.Button;
+          import android.widget.Toast;
+          import java.text.Normalizer;
+          import java.util.Locale;
+          import java.util.Random;
+
+          public class CleanerService extends AccessibilityService {
+              private static final int LIMIT = 50;
+              private final Handler handler = new Handler(Looper.getMainLooper());
+              private final Random random = new Random();
+              private final Runnable tick = this::step;
+              private Button button;
+              private boolean running;
+              private int phase, removed, misses, errors;
+
+              @Override
+              protected void onServiceConnected() {
+                  button = new Button(this);
+                  button.setText("INICIAR");
+                  button.setOnClickListener(v -> {
+                      if (running) stop("Parado"); else start();
+                  });
+                  WindowManager.LayoutParams p = new WindowManager.LayoutParams(
+                      WindowManager.LayoutParams.WRAP_CONTENT,
+                      WindowManager.LayoutParams.WRAP_CONTENT,
+                      WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                      PixelFormat.TRANSLUCENT);
+                  p.gravity = Gravity.TOP | Gravity.START;
+                  p.y = 200;
+                  ((WindowManager) getSystemService(WINDOW_SERVICE)).addView(button, p);
+              }
+
+              private void start() {
+                  running = true;
+                  phase = removed = misses = errors = 0;
+                  button.setText("PARAR");
+                  handler.postDelayed(tick, 1000);
+              }
+
+              private void stop(String why) {
+                  running = false;
+                  handler.removeCallbacks(tick);
+                  button.setText("INICIAR");
+                  Toast.makeText(this, why + ". Removidos: " + removed, Toast.LENGTH_LONG).show();
+              }
+
+              private void next(int newPhase, int ms) {
+                  phase = newPhase;
+                  handler.postDelayed(tick, ms);
+              }
+
+              private void step() {
+                  if (!running) return;
+                  AccessibilityNodeInfo root = getRootInActiveWindow();
+                  String pkg = root == null ? "" : String.valueOf(root.getPackageName());
+                  if (!pkg.equals("com.zhiliaoapp.musically")
+                          && !pkg.equals("com.ss.android.ugc.trill")) {
+                      stop("Abra um vídeo no TikTok e tente de novo");
+                      return;
+                  }
+                  if (phase == 0) {
+                      AccessibilityNodeInfo share = find(root, true);
+                      if (share == null) {
+                          if (++errors >= 5) stop("Não achei o botão Compartilhar");
+                          else next(0, 2000);
+                          return;
+                      }
+                      errors = 0;
+                      tap(share);
+                      next(1, 3000);
+                  } else if (phase == 1) {
+                      AccessibilityNodeInfo remove = find(root, false);
+                      if (remove != null) {
+                          tap(remove);
+                          removed++;
+                          misses = 0;
+                      } else {
+                          performGlobalAction(GLOBAL_ACTION_BACK);
+                          if (++misses >= 5) {
+                              stop("Não achei 'Remover republicação'");
+                              return;
+                          }
+                      }
+                      next(2, 2500);
+                  } else {
+                      if (removed >= LIMIT) {
+                          stop("Limite da rodada atingido");
+                          return;
+                      }
+                      swipeUp();
+                      next(0, 4000 + random.nextInt(3000));
+                  }
+              }
+
+              private static String clean(CharSequence s) {
+                  if (s == null) return "";
+                  return Normalizer.normalize(s, Normalizer.Form.NFD)
+                      .replaceAll("\\p{M}", "").toLowerCase(Locale.ROOT).trim();
+              }
+
+              private static boolean matches(String s, boolean share) {
+                  if (share) return s.startsWith("compartilhar") || s.startsWith("partilhar");
+                  return s.startsWith("remover republica")
+                      || s.startsWith("excluir republica")
+                      || s.startsWith("remover repost");
+              }
+
+              private AccessibilityNodeInfo find(AccessibilityNodeInfo n, boolean share) {
+                  if (n == null) return null;
+                  if (n.isVisibleToUser()
+                          && (matches(clean(n.getText()), share)
+                          || matches(clean(n.getContentDescription()), share))) {
+                      return n;
+                  }
+                  for (int i = 0; i < n.getChildCount(); i++) {
+                      AccessibilityNodeInfo found = find(n.getChild(i), share);
+                      if (found != null) return found;
+                  }
+                  return null;
+              }
+
+              private void tap(AccessibilityNodeInfo n) {
+                  Rect r = new Rect();
+                  n.getBoundsInScreen(r);
+                  Path path = new Path();
+                  path.moveTo(r.centerX(), r.centerY());
+                  gesture(path, 80);
+              }
+
+              private void swipeUp() {
+                  DisplayMetrics m = getResources().getDisplayMetrics();
+                  Path path = new Path();
+                  path.moveTo(m.widthPixels / 2f, m.heightPixels * 0.75f);
+                  path.lineTo(m.widthPixels / 2f, m.heightPixels * 0.25f);
+                  gesture(path, 300);
+              }
+
+              private void gesture(Path path, long ms) {
+                  dispatchGesture(new GestureDescription.Builder()
+                      .addStroke(new GestureDescription.StrokeDescription(path, 0, ms))
+                      .build(), null, null);
+              }
+
+              @Override
+              public void onAccessibilityEvent(AccessibilityEvent e) { }
+
+              @Override
+              public void onInterrupt() {
+                  if (running) stop("Interrompido");
+              }
+          }
+          EOF
+      - name: Compilar
+        run: gradle assembleDebug --no-daemon
+      - name: Publicar o APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk limpar-republicados.apk
+          gh release create "v${{ github.run_number }}" limpar-republicados.apk \
+            --repo "$GITHUB_REPOSITORY" --title "APK ${{ github.run_number }}" --notes "Baixe o APK abaixo."
